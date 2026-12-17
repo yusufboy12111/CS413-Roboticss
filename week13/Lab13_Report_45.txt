@@ -1,0 +1,136 @@
+CS413 Robotics | Lab 13 - Move to pose | Student 240045
+
+1. Polar model and linearization
+
+dx = x_goal - x, dy = y_goal - y, rho = sqrt(dx^2 + dy^2).
+gamma = atan2(dy, dx), alpha = wrap(gamma - theta), beta = wrap(theta_goal - gamma).
+On the forward branch, dx_dot = -v*cos(theta), dy_dot = -v*sin(theta).
+Differentiating the distance and the bearing gives the following equations.
+
+rho_dot   = (dx*dx_dot + dy*dy_dot)/rho = -v*cos(alpha)
+gamma_dot = (dx*dy_dot - dy*dx_dot)/rho^2 = (v/rho)*sin(alpha)
+alpha_dot = gamma_dot - omega
+beta_dot  = -gamma_dot
+
+Substitute v = kr*rho and omega = ka*alpha + kb*beta.
+
+rho_dot   = -kr*rho*cos(alpha)
+alpha_dot = kr*sin(alpha) - ka*alpha - kb*beta
+beta_dot  = -kr*sin(alpha)
+
+Use sin(alpha) ~= alpha and cos(alpha) ~= 1 near the goal.
+
+    [ -kr       0       0 ]
+A = [   0     kr-ka   -kb ]
+    [   0      -kr      0 ]
+
+det(lambda*I - A) = (lambda + kr)*(lambda^2 + (ka - kr)*lambda - kr*kb).
+Local stability requires kr > 0, ka > kr, kb < 0.
+Real heading modes require (ka - kr)^2 + 4*kr*kb >= 0.
+The course strong-stability condition is ka + (5/3)*kb - (2/pi)*kr > 0.
+A positive strong margin accompanies the local stability check.
+
+2. Four native TRIK 2D pose trials
+
+Start at (0, 0, 0 degrees), goal (1.20 m, 0 m, -90 degrees), 3 cm position
+acceptance. The runtime includes calibration and any final stationary samples.
+The signed heading error is actual minus target, wrapped to +/-180 degrees.
+
+Case            Gains                 Eigenvalues (1/s)  Locally stable  Real heading modes  Strong margin  Run time (s)  End distance (cm)  End heading error (deg)  Reversed  Timed out
+   A (0.6, 2.0, -0.8)         -0.8+0j, -0.6+0j, -0.6+0j            True                True           0.28         15.51               2.93                    10.84     False      False
+   B  (0.6, 2.0, 0.0)            -1.4+0j, -0.6+0j, 0+0j           False                True           1.62         13.43               2.91                    90.00     False      False
+   C (0.6, 0.3, -0.8) -0.6+0j, 0.15-0.676j, 0.15+0.676j           False               False          -1.42         52.01              58.86                    96.00      True       True
+   D (0.6, 2.0, -2.5)         -0.7-1j, -0.7+1j, -0.6+0j            True               False          -2.55         24.21               2.97                     1.27      True      False
+
+A reached the target region without reversing, with +10.84 degrees of
+heading error. B kept its starting heading, leaving +90 degrees of error.
+C oscillated and reversed. Its 50 s movement timeout left it 58.86 cm away.
+D converged after briefly reversing. It took 8.70 s longer than A with a
+smaller terminal heading error in this trial.
+
+3. Measured time constants
+
+For A, the distance pole is -0.6 1/s. The heading poles are -0.6 and -0.8
+1/s, giving time constants 1.67 and 1.25 s. Compare the fitted beta decay
+with the slower heading mode. The regression of ln(abs(error)) uses
+240 unsaturated samples from 11.86 to 14.25 s, with rho between 4 and 16 cm.
+The fit estimates an effective finite-window decay for beta.
+
+Error  Theory (s)  Measured (s)     R2
+  rho      1.6667        1.7261 0.9999
+ beta      1.6667        1.9824 0.9996
+
+4. Route 45 and sharp corners
+
+Start at dot 1 facing east, with x east and y north. Coordinates are in
+metres and headings are counterclockwise from east. Target dot 4 faces east.
+The stop-and-turn controller reaches the incoming pose, pauses 0.4 s at each
+intermediate waypoint, then pivots toward the next stroke. The bisector sets
+the midpoint heading between incoming and outgoing directions and advances
+at the position threshold. The 180-degree change at dot 2 is resolved
+clockwise for the bisector. The reference spacing is 50 cm within a digit
+and 20 cm across the gap.
+
+ Dot  x (m)  y (m)  Stop heading (deg)  Bisector (deg)
+   1    0.0    0.0                   0               0
+   5    0.0   -0.5                 -90             -45
+   6    0.5   -0.5                   0              45
+   2    0.5    0.0                  90               0
+  10    0.5   -1.0                 -90             -45
+  11    0.7   -1.0                   0               0
+  12    1.2   -1.0                   0              45
+   8    1.2   -0.5                  90             135
+   7    0.7   -0.5                 180             135
+   3    0.7    0.0                  90              45
+   4    1.2    0.0                   0               0
+
+                      Run  Targets  Last arrival (s)  Path length (m)  95th-percentile segment error (cm)  End distance (cm)  End heading error (deg)
+       Sim: stop and turn       10             82.68             4.97                                2.31               2.98                     0.14
+            Sim: bisector       10             74.02             5.87                               19.53               3.00                    -6.84
+Real: stop and turn (EKF)       10             58.88             5.52                                5.67               1.16                    -3.49
+
+The stop-and-turn simulation finished 8.66 s later than the bisector
+simulation and held the marked strokes closer. Path distances and segment
+errors are from the logged estimates. The real run reached all ten targets
+in the EKF. The final floor reading was about 9 cm off, facing about 20
+degrees north of east. The last EKF sample was 1.16 cm off and 3.49 degrees
+south of east. The real log is the original recording.
+
+5. Motor conversion and model assumptions
+
+Let Km be wheel rate in rad/s per percent PWM and B be track width.
+u_v = (u_R + u_L)/2, u_w = (u_R - u_L)/2.
+v = c_v*u_v with c_v = r*Km, omega = c_w*u_w with c_w = 2*r*Km/B.
+Divide robot gains by c_v or c_w to get PWM gains. Multiply to convert back.
+
+Setup                         r (m)   B (m)   Km       PWM gains for A
+Simulator                     0.0280  0.154   0.0980   218.66, 56.12, -22.45
+Real program as tested        0.0375  0.194   0.1100   145.45, 47.03, -18.81
+Real with Session 5 model     0.0375  0.194   0.2135    74.94, 24.23,  -9.69
+
+Session 5 set C at 11.804 V gave 0.214 rad/s/% for M4 and 0.213 for M3.
+In that model, the as-tested PWM coefficients correspond to physical gains
+(1.165, 3.882, -1.553) 1/s. A common positive scale preserves the signs
+and reality of the poles and the sign of the strong margin. The real program
+uses its working floor-run calibration, plus 7% dead-zone compensation and
+common limiting at 28%. The Session 5 conversion is a small-signal estimate.
+
+Session 5 motor time constants (0.177 s M4, 0.161 s M3) are shorter than
+the nominal closed-loop constants, but real motors add lag. Saturation
+occurred in 89% of the real drive samples, limiting where the unsaturated
+linear model applies. For set A, max(abs(lambda))*dt is about 0.008 at
+the simulator's 10 ms loop and 0.11 at the real median drive loop (139 ms),
+or approximately 0.22 with gains converted using Session 5. Finally,
+real control uses the EKF pose, and the floor finish shows its error.
+
+Conclusion
+
+Set A met all three stability conditions and reached the target region
+without reversing. Stop-and-turn tracked the digit geometry more closely.
+The simulation measurements broadly agreed with the near-goal model.
+
+Course reference
+https://github.com/NewUU-engineering/Robotics-course/tree/main/13_Move-to-pose%2BObstacle_avoidance
+
+Session 5 reference
+Student notebook robotics_lab5_240045.ipynb, Set C motor identification.
